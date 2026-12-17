@@ -9,7 +9,7 @@
    .\Terminus.ps1 -Modo Manual                  (OpenSSH desde zip, Server 2016 / sin FoD)
    .\Terminus.ps1 -Modo Reparar
    .\Terminus.ps1 -Modo Quitar                  (solo Terminus: deja OpenSSH y el sistema anterior)
-   .\Terminus.ps1 -Modo Limpiar                 (limpieza total del equipo, OpenSSH incluido)
+   .\Terminus.ps1 -Modo Limpiar                 (quita el sistema antiguo; Terminus se queda)
    .\Terminus.ps1 -Modo Monitor                 (conexiones en directo)
    .\Terminus.ps1 -Modo Salir                   (borra el secreto del SP si quedo en la config)
 
@@ -29,8 +29,8 @@
          lineas que acaban en " terminus"; el resto se respeta
        * no se tocan los ficheros del sistema anterior (Legado.Ficheros)
    - "Quitar" deshace solo lo de Terminus (agente Arc + clave).
-   - "Limpiar" borra todo (anterior y nuevo), previa copia y
-     confirmacion escrita.
+   - "Limpiar" quita el sistema anterior (claves y ficheros; el firewall no se toca) y deja
+     Terminus funcionando. Previa copia y confirmacion escrita.
 
  Ficheros:
    Log de operaciones : C:\ProgramData\Terminus\terminus.log
@@ -1137,120 +1137,121 @@ Function Modo-Quitar {
 }
 
 # ---------------------------------------------------------------
-# LIMPIAR - limpieza total del equipo (Terminus + OpenSSH + sistema anterior)
+# LIMPIAR - quita el SISTEMA ANTIGUO y deja Terminus funcionando
+#   1. Comprueba que Terminus esta bien (si no, no toca nada)
+#   2. Copia de seguridad
+#   3. Claves antiguas de authorized_keys (se pregunta una a una)
+#   4. Ficheros del sistema anterior (claves privadas, logs)
+#   5. Comprueba que Terminus sigue bien
+# OpenSSH, el agente Arc, la clave Terminus y el firewall NO se tocan.
+# El puerto 22 se cierra a mano.
 # ---------------------------------------------------------------
-Function Modo-Limpiar {
-    $stamp  = Get-Date -Format "yyyyMMdd_HHmmss"
-    $backup = "$env:SystemDrive\TerminusBackup_$stamp"
-    $script:LogFile = "$backup\terminus_limpieza.log"     # C:\ProgramData\Terminus se borra
 
-    Completar-Datos "UsuarioLocal"
-    $ssh = Get-EstadoOpenSSH
+# Lista de problemas que impiden dar Terminus por bueno (vacia = todo bien).
+Function Test-TerminusSano {
+    $p = @()
     $arc = Get-EstadoArc
-    $old = Get-EntornoAntiguo
+    if (-not $arc.Instalado -or $arc.Estado -ne "Connected") { $p += "el agente Azure Arc no esta conectado" }
+    $svc = Get-Service sshd -ErrorAction SilentlyContinue
+    if (-not $svc -or $svc.Status -ne "Running") { $p += "el servicio sshd no esta en marcha" }
+    $k = (Get-LineasClaves).Terminus
+    if ($k.Count -ne 1 -or $k[0].Trim() -ne (Get-LineaClaveEsperada)) { $p += "la clave Terminus no esta en administrators_authorized_keys (o no es la actual)" }
+    return $p
+}
 
-    Write-Host ""
-    Write-Host "=================== ATENCION ===================" -ForegroundColor Red
-    Write-Host " LIMPIEZA TOTAL: se quita TODO el acceso remoto de este equipo:" -ForegroundColor Red
-    Write-Host "  - Agente Azure Arc   : $(if ($arc.Instalado) { "$($arc.Estado) $($arc.Nombre)" } else { 'no instalado' })"
-    Write-Host "  - OpenSSH Server     : $($ssh.Tipo) $($ssh.Ruta)"
-    Write-Host "  - Carpeta $SshData (claves de host y autorizadas)"
-    Write-Host "  - Reglas de firewall de OpenSSH / sshd"
-    Write-Host "  - Restos del sistema anterior (ficheros de Legado.Ficheros)"
-    Write-Host " El sistema antiguo DEJARA DE FUNCIONAR en este equipo." -ForegroundColor Red
-    Write-Host " Antes se copia todo a: $backup" -ForegroundColor Yellow
-    Write-Host "================================================" -ForegroundColor Red
-    $conf = Read-Host "Escribe LIMPIAR para continuar"
-    if ($conf -cne "LIMPIAR") { Write-Host "Cancelado." -ForegroundColor Yellow; return }
-    $ErrorActionPreference = "Continue"      # limpieza: seguir aunque algo falle
-    # El usuario con el que se ejecuta no se puede borrar (normalmente es el mismo).
-    $t = Get-UsuarioTunel
-    $uLocal = if ($t.Dominio) { $null } else { Get-LocalUser -Name $t.Corto -ErrorAction SilentlyContinue }
-    if ($t.EsSesion) {
-        Write-Host "  El usuario '$($t.Completo)' es el de esta sesion: no se borra." -ForegroundColor Yellow
-        $borrarUsuario = $false
-    } elseif (-not $uLocal -or $uLocal.Description -notlike "Terminus*") {
-        Write-Host "  El usuario '$($t.Completo)' no lo creo Terminus: no se borra." -ForegroundColor DarkGray
-        $borrarUsuario = $false
-    } else {
-        $borrarUsuario = Pregunta "Eliminar tambien el usuario local '$($Terminus.UsuarioLocal)' y su perfil?"
+# Parte "tipo + clave" de una linea de authorized_keys, sin opciones ni comentario.
+Function Get-CuerpoClave {
+    param([string]$Linea)
+    if ($Linea -match '((ssh-(rsa|dss|ed25519)|ecdsa-sha2-\S+)\s+[A-Za-z0-9+/=]+)') { return ($Matches[1] -replace '\s+', ' ') }
+    return $null
+}
+
+Function Modo-Limpiar {
+    EscribeLog "TERMINUS - LIMPIAR SISTEMA ANTIGUO (Terminus se conserva)" Cyan
+    Completar-Datos @("UsuarioLocal")
+
+    # --- 1. Terminus tiene que funcionar antes de quitar nada ----
+    Titulo "1/5 Comprobar Terminus"
+    $problemas = @(Test-TerminusSano)
+    if ($problemas) {
+        foreach ($x in $problemas) { EscribeLog "  - $x" Red }
+        throw "Terminus no esta listo en este equipo. No se ha tocado nada. Instalar [I] o reparar [R] primero."
     }
+    EscribeLog "  Arc conectado, sshd en marcha, clave Terminus correcta." Green
+    Write-Host ""
+    Write-Host " Se quitara el sistema de acceso ANTIGUO de este equipo." -ForegroundColor Yellow
+    Write-Host " Antes de seguir, comprueba que entras a este servidor CON TERMINUS desde tu PC." -ForegroundColor Yellow
+    if ((Read-Host "Escribe LIMPIAR para continuar") -cne "LIMPIAR") { EscribeLog "Cancelado. No se ha tocado nada." Yellow; return }
 
+    # --- 2. Copia de seguridad ----------------------------------
+    Titulo "2/5 Copia de seguridad"
+    $backup = "$env:SystemDrive\TerminusBackup_$(Get-Date -Format yyyyMMdd_HHmmss)"
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
-    Proteger-Carpeta $backup        # contendra claves privadas de host y del sistema anterior
-    EscribeLog "TERMINUS - LIMPIEZA TOTAL  $stamp" Cyan
-
-    # --- 1. Copia de seguridad ----------------------------------
-    Titulo "1/6 Copia de seguridad"
-    if (Test-Path $SshData)     { Copy-Item $SshData "$backup\ssh" -Recurse -Force }
-    if (Test-Path $DirTerminus) { Copy-Item $DirTerminus "$backup\Terminus" -Recurse -Force }
+    Proteger-Carpeta $backup        # contendra claves privadas del sistema anterior
+    if (Test-Path $SshData) { Copy-Item $SshData "$backup\ssh" -Recurse -Force -ErrorAction Stop }
     $restos = @(Get-FicherosLegado)
     if ($restos) { New-Item -ItemType Directory -Path "$backup\antiguo" -Force | Out-Null }
     foreach ($r in $restos) {
-        # Nombre plano: C:\Users\x\.ssh\f -> Users_x_.ssh_f
-        $dest = Join-Path "$backup\antiguo" ($r.FullName.Substring(3) -replace '[\\:]', '_')
-        try   { Copy-Item $r.FullName $dest -Recurse -Force -ErrorAction Stop }
-        catch { EscribeLog "  AVISO: no se pudo copiar $($r.FullName): $($_.Exception.Message)" Yellow }
+        Copy-Item $r.FullName (Join-Path "$backup\antiguo" ($r.FullName.Substring(3) -replace '[\\:]', '_')) -Recurse -Force -ErrorAction Stop
     }
-    EscribeLog "  Copia en $backup (contiene claves privadas: borrarla cuando ya no haga falta)." Yellow
+    EscribeLog "  Copia en $backup" Green
 
-    # --- 2. Agente Arc --------------------------------------------
-    Titulo "2/6 Agente Azure Arc"
-    Quitar-AgenteArc $arc
-
-    # --- 3. OpenSSH ----------------------------------------------
-    Titulo "3/6 OpenSSH Server"
-    foreach ($s in "sshd", "ssh-agent") { Stop-Service $s -Force -ErrorAction SilentlyContinue }
-    if ($ssh.Tipo -eq "Manual") {
-        $un = Join-Path $ssh.Carpeta "uninstall-sshd.ps1"
-        if (Test-Path $un) { & powershell -NoProfile -ExecutionPolicy Bypass -File $un | Out-Null }
-        & { $ErrorActionPreference = "Continue"; sc.exe delete sshd 1>$null 2>$null }
-        Remove-Item $ssh.Carpeta -Recurse -Force -ErrorAction SilentlyContinue
-        $path = ([Environment]::GetEnvironmentVariable("Path", "Machine") -split ';' | Where-Object { $_ -and $_ -ne $ssh.Carpeta }) -join ';'
-        [Environment]::SetEnvironmentVariable("Path", $path, "Machine")
-        EscribeLog "  OpenSSH manual eliminado ($($ssh.Carpeta))." Green
-    }
-    if ($ssh.Capacidad -eq "Installed") {
-        try {
-            Get-WindowsCapability -Online -Name "OpenSSH.Server*" | Remove-WindowsCapability -Online -ErrorAction Stop | Out-Null
-            EscribeLog "  Capacidad OpenSSH Server eliminada (puede pedir reinicio)." Green
-        } catch {
-            # En algunas versiones (2025) viene integrado: se deshabilita.
-            Set-Service sshd -StartupType Disabled -ErrorAction SilentlyContinue
-            EscribeLog "  No se puede quitar la capacidad: servicio sshd deshabilitado." Yellow
+    # --- 3. Claves autorizadas antiguas --------------------------
+    Titulo "3/5 Claves antiguas"
+    # Claves publicas que acompanan a los ficheros del sistema anterior: se marcan.
+    $conocidas = @($restos | Where-Object { -not $_.PSIsContainer -and $_.Name -like "*.pub" } |
+                   ForEach-Object { Get-Content $_.FullName } | ForEach-Object { Get-CuerpoClave $_ } | Where-Object { $_ })
+    $ficheros = @($AdminKeys) + @(Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
+                  Where-Object { $_.LocalPath -and -not $_.Special } | ForEach-Object { "$($_.LocalPath)\.ssh\authorized_keys" })
+    $decision = @{}              # la misma clave en varios ficheros se pregunta una vez
+    $n = 0
+    foreach ($f in ($ficheros | Select-Object -Unique)) {
+        if (-not (Test-Path $f)) { continue }
+        $todas = @(Leer-Lineas $f)
+        $quedan = @()
+        foreach ($l in $todas) {
+            $cuerpo = Get-CuerpoClave $l
+            if (-not $cuerpo -or $l.TrimStart().StartsWith("#") -or $l.TrimEnd() -match "\s$MARCA$") { $quedan += $l; continue }
+            if (-not $decision.ContainsKey($cuerpo)) {
+                $fin = $cuerpo.Substring([Math]::Max(0, $cuerpo.Length - 16))
+                $com = ($l -replace '.*?(ssh-(rsa|dss|ed25519)|ecdsa-sha2-\S+)\s+[A-Za-z0-9+/=]+', '').Trim()
+                Write-Host ""
+                Write-Host "  Clave  : $($cuerpo.Split(' ')[0])  ...$fin   $com"
+                Write-Host "  Esta en: $f"
+                if ($conocidas -contains $cuerpo) { Write-Host "  Es la del sistema anterior." -ForegroundColor Yellow }
+                else { Write-Host "  No se reconoce. Si no sabes de quien es, contesta N." -ForegroundColor Yellow }
+                $decision[$cuerpo] = Pregunta "  Quitarla?"
+            }
+            if ($decision[$cuerpo]) { $n++ } else { $quedan += $l }
+        }
+        if ($quedan.Count -ne $todas.Count) {
+            $plano = $f.Substring(3) -replace '[\\/:]', '_'
+            Copy-Item $f "$backup\$plano" -Force -ErrorAction Stop
+            [IO.File]::WriteAllText($f, ((@($quedan | Where-Object { $_.Trim() }) -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+            EscribeLog "  Actualizado $f" Green
         }
     }
+    EscribeLog "  Claves quitadas: $n. Conservadas sin tocar: $(@($decision.Values | Where-Object { -not $_ }).Count) ajena(s) + Terminus." Green
 
-    # --- 4. Datos y firewall -------------------------------------
-    Titulo "4/6 Datos de SSH y firewall"
-    if (Test-Path $SshData) { Remove-Item $SshData -Recurse -Force -ErrorAction SilentlyContinue; EscribeLog "  $SshData eliminado." Green }
-    $nombres = @("OpenSSH-Server-In-TCP") + @($Terminus.Legado.ReglaFirewall | Where-Object { $_ })
-    $reglas = @(Get-NetFirewallRule -Name $nombres -ErrorAction SilentlyContinue)
-    $reglas += @(Get-NetFirewallRule -DisplayName "OpenSSH*" -ErrorAction SilentlyContinue)
-    foreach ($r in ($reglas | Sort-Object Name -Unique)) {
-        Remove-NetFirewallRule -Name $r.Name; EscribeLog "  Regla de firewall eliminada: $($r.DisplayName)" Green
+    # --- 4. Ficheros del sistema anterior ------------------------
+    Titulo "4/5 Ficheros del sistema anterior"
+    if (-not $restos) { EscribeLog "  No hay." DarkGray }
+    foreach ($r in $restos) {
+        try   { Remove-Item $r.FullName -Recurse -Force -ErrorAction Stop; EscribeLog "  Eliminado: $($r.FullName)" Green }
+        catch { EscribeLog "  AVISO: no se pudo eliminar $($r.FullName): $($_.Exception.Message)" Yellow }
     }
 
-    # --- 5. Restos del sistema antiguo ---------------------------
-    Titulo "5/6 Restos del entorno antiguo"
-    foreach ($r in $restos) { Remove-Item $r.FullName -Recurse -Force -ErrorAction SilentlyContinue; EscribeLog "  Eliminado: $($r.FullName)" Green }
-    if (-not $restos) { EscribeLog "  No hay restos." DarkGray }
-
-    # --- 6. Usuario y carpeta Terminus ---------------------------
-    Titulo "6/6 Usuario y carpetas"
-    if ($borrarUsuario) {
-        $u = Get-LocalUser -Name $Terminus.UsuarioLocal -ErrorAction SilentlyContinue
-        if ($u) {
-            Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $u.SID.Value } | Remove-CimInstance -ErrorAction SilentlyContinue
-            Remove-LocalUser -Name $Terminus.UsuarioLocal
-            EscribeLog "  Usuario '$($Terminus.UsuarioLocal)' y su perfil eliminados." Green
-        }
+    # --- 5. Comprobacion final -----------------------------------
+    Titulo "5/5 Comprobar Terminus otra vez"
+    $problemas = @(Test-TerminusSano)
+    if ($problemas) {
+        foreach ($x in $problemas) { EscribeLog "  - $x" Red }
+        throw "Algo no esta bien despues de limpiar. Probar [R]. La copia esta en $backup"
     }
-    foreach ($d in $DirTerminus, $DirTemp) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
-
+    EscribeLog "  El firewall no se ha tocado: el puerto 22 se cierra a mano." Yellow
+    EscribeLog "  Terminus sigue correcto. Conectate una vez desde tu PC para confirmarlo." Green
     EscribeLog ""
-    EscribeLog "  Equipo limpio. Log y copia en $backup" Green
-    EscribeLog "  Si se ha quitado la capacidad de Windows, reiniciar antes de reinstalar." Yellow
+    EscribeLog "  Copia en $backup (contiene claves privadas antiguas: borrarla cuando este todo comprobado)." Yellow
 }
 
 # ---------------------------------------------------------------

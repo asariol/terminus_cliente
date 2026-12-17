@@ -19,7 +19,7 @@ A mano:
 | **M** Manual | OpenSSH desde zip (Server 2016 o equipos sin Windows Update). |
 | **R** Reparar | Permisos, servicio, clave y configuracion del agente. |
 | **Q** Quitar | Solo Terminus: agente Arc y su clave. OpenSSH y el sistema anterior quedan igual. |
-| **L** Limpiar | Limpieza total del equipo (Arc, OpenSSH, claves, reglas, restos del sistema anterior). Pide confirmacion escrita y hace copia. |
+| **L** Limpiar | Quita el sistema de acceso anterior (claves antiguas y ficheros; el firewall no se toca) y deja Terminus funcionando. Comprueba Terminus antes y despues, pide confirmacion escrita y hace copia. |
 | **C** Monitor | Conexiones SSH en directo. |
 
 ## Usuario del tunel

@@ -33,7 +33,7 @@ echo       (usa el OpenSSH existente, no toca el sistema anterior)
 echo   [M] Instalacion manual de OpenSSH (zip)
 echo   [R] Reparar
 echo   [Q] Quitar Terminus (deja OpenSSH y el sistema anterior)
-echo   [L] Limpieza TOTAL del equipo (todo, OpenSSH incluido)
+echo   [L] Limpiar sistema antiguo (Terminus se queda)
 echo   [C] Monitor de conexiones
 echo   [0] Salir
 echo ==================================================
