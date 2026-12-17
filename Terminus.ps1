@@ -714,31 +714,41 @@ Function Conectar-AgenteArc {
         return
     }
 
-    $secreto = $Terminus.SpSecret
-    if ($secreto) { EscribeLog "  Secreto tomado de la configuracion local (se borrara al terminar)." DarkGray }
-    else {
-        # Pegar con clic derecho: Ctrl+V aqui mete un caracter de control.
-        $s = Read-Host "Secreto del Service Principal de alta (pegar con CLIC DERECHO; no se guarda)" -AsSecureString
-        $secreto = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
-        if ($secreto.Length -lt 20 -or $secreto -match '[\x00-\x1F]') { throw "Secreto no valido (pegado con Ctrl+V?). Volver a pegar la linea de instalacion y repetir [I]." }
-    }
     $tags = ($Etiquetas.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ","
+    # Parametros comunes a los dos modos de alta
+    $comun = @(
+        "--tenant-id",       $Terminus.TenantId,
+        "--subscription-id", $Terminus.SubscriptionId,
+        "--resource-group",  $Terminus.ResourceGroup,
+        "--location",        $Terminus.Location,
+        "--resource-name",   $NombreRecurso,
+        "--tags",            $tags,
+        "--cloud",           "AzureCloud"
+    )
 
     EscribeLog "  Conectando a Azure como '$NombreRecurso'..." Yellow
-    & $AzcmExe connect `
-        --service-principal-id     $Terminus.SpAppId `
-        --service-principal-secret $secreto `
-        --tenant-id                $Terminus.TenantId `
-        --subscription-id          $Terminus.SubscriptionId `
-        --resource-group           $Terminus.ResourceGroup `
-        --location                 $Terminus.Location `
-        --resource-name            $NombreRecurso `
-        --tags                     $tags `
-        --cloud AzureCloud 2>&1 | Out-File -Append "$DirTerminus\arc_connect.log" -Encoding UTF8
-    $codigo = $LASTEXITCODE
-    Borrar-Secreto $secreto
-    $secreto = $null
-    if ($codigo -ne 0) { throw "azcmagent connect fallo (codigo $codigo). Ver $DirTerminus\arc_connect.log" }
+    $secreto = $Terminus.SpSecret
+    if ($secreto) {
+        # --- Modo alternativo: Service Principal (secreto de la linea de instalacion)
+        EscribeLog "  Alta con Service Principal (el secreto se borrara al terminar)." DarkGray
+        & $AzcmExe connect --service-principal-id $Terminus.SpAppId --service-principal-secret $secreto @comun 2>&1 |
+            Out-File -Append "$DirTerminus\arc_connect.log" -Encoding UTF8
+        $codigo = $LASTEXITCODE
+        Borrar-Secreto $secreto
+        $secreto = $null
+    } else {
+        # --- Modo por defecto: cuenta del tecnico (codigo + MFA). Sin secretos.
+        # azcmagent muestra un codigo: abrir https://microsoft.com/devicelogin en
+        # cualquier navegador e iniciar sesion con la cuenta de la empresa.
+        # Sin redirigir la salida, para que el codigo se vea en pantalla.
+        EscribeLog "  Alta con tu cuenta: abre https://microsoft.com/devicelogin en cualquier navegador," Cyan
+        EscribeLog "  escribe el codigo que aparece abajo e inicia sesion con tu cuenta de la empresa (MFA)." Cyan
+        & $AzcmExe connect --use-device-code @comun
+        $codigo = $LASTEXITCODE
+        "$(Get-Date -Format s) connect --use-device-code ($NombreRecurso): codigo $codigo" |
+            Out-File -Append "$DirTerminus\arc_connect.log" -Encoding UTF8
+    }
+    if ($codigo -ne 0) { throw "azcmagent connect fallo (codigo $codigo). Ver $DirTerminus\arc_connect.log y la salida de arriba." }
     EscribeLog "  Equipo dado de alta en Azure: $NombreRecurso" Green
 }
 
@@ -882,7 +892,11 @@ Function Modo-Instalar {
     $so = Get-InfoSO
     EscribeLog "TERMINUS - INSTALACION  ($($so.Nombre), build $($so.Build))" Cyan
     if (-not $so.Soportado) { throw "Sistema no soportado. Minimo Windows Server 2016." }
-    Completar-Datos "TenantId", "SubscriptionId", "SpAppId", "UsuarioLocal"
+    # Sin secreto del SP el alta se hace con la cuenta del tecnico (codigo + MFA):
+    # no hace falta el App ID del SP.
+    $datos = @("TenantId", "SubscriptionId", "UsuarioLocal")
+    if ($Terminus.SpSecret) { $datos += "SpAppId" }
+    Completar-Datos $datos
 
     # --- 1. Datos del cliente -----------------------------------
     if (-not $Codigo)  { $script:Codigo  = Read-Host "Codigo de cliente (ej. C001)" }
@@ -1048,7 +1062,7 @@ Function Modo-Reparar {
 }
 
 # Desconecta y desinstala el agente Arc (comun a Quitar y Limpiar).
-# Borrar el recurso en Azure es opcional: pide el secreto del SP.
+# Borrar el recurso en Azure es opcional: con el secreto del SP o con la cuenta del tecnico (codigo + MFA).
 Function Quitar-AgenteArc {
     param($arc)
     if ($arc.Instalado) {
@@ -1058,15 +1072,23 @@ Function Quitar-AgenteArc {
             # alta, el rol "Terminus - Baja de equipos Arc" (admin\Preparar-Azure.ps1).
             $hecho = $false
             if ($Terminus.SpSecret -and $Terminus.SpAppId) {
+                # Modo alternativo: Service Principal
                 & $AzcmExe disconnect --service-principal-id $Terminus.SpAppId --service-principal-secret $Terminus.SpSecret 2>&1 |
                     Out-File -Append "$DirTerminus\arc_connect.log" -Encoding UTF8
                 $hecho = ($LASTEXITCODE -eq 0)
+            } elseif (Pregunta "Borrar tambien el equipo en Azure con tu cuenta (codigo + MFA)?") {
+                # Modo por defecto: cuenta del tecnico. Necesita el rol
+                # "Terminus - Baja de equipos Arc" (o superior) sobre el grupo de recursos.
+                EscribeLog "  Abre https://microsoft.com/devicelogin, escribe el codigo de abajo e inicia sesion (MFA)." Cyan
+                & $AzcmExe disconnect --use-device-code
+                $hecho = ($LASTEXITCODE -eq 0)
+                "$(Get-Date -Format s) disconnect --use-device-code ($($arc.Nombre)): codigo $LASTEXITCODE" |
+                    Out-File -Append "$DirTerminus\arc_connect.log" -Encoding UTF8
             }
             if ($hecho) { EscribeLog "  Recurso '$($arc.Nombre)' eliminado de Azure." Green }
             else {
                 & $AzcmExe disconnect --force-local-only 2>&1 | Out-Null
-                if (-not $Terminus.SpSecret) { EscribeLog "  Sin secreto del SP en la configuracion (pegar la linea de instalacion para borrar tambien en Azure)." DarkGray }
-                else { EscribeLog "  El SP no pudo borrar el recurso (ver $DirTerminus\arc_connect.log)." Yellow }
+                EscribeLog "  No se ha borrado el recurso en Azure (ver $DirTerminus\arc_connect.log)." Yellow
                 EscribeLog "  Desconectado en local. Falta borrar el recurso en Azure (administrador, desde el bastion):" Yellow
                 EscribeLog "    az resource delete -g $($Terminus.ResourceGroup) -n $($arc.Nombre) --resource-type Microsoft.HybridCompute/machines" Yellow
             }
