@@ -29,7 +29,7 @@
          lineas que acaban en " terminus"; el resto se respeta
        * no se tocan los ficheros del sistema anterior (Legado.Ficheros)
    - "Quitar" deshace solo lo de Terminus (agente Arc + clave).
-   - "Limpiar" quita el sistema anterior (claves, ficheros, puerto 22) y deja
+   - "Limpiar" quita el sistema anterior (claves y ficheros; el firewall no se toca) y deja
      Terminus funcionando. Previa copia y confirmacion escrita.
 
  Ficheros:
@@ -1142,9 +1142,9 @@ Function Modo-Quitar {
 #   2. Copia de seguridad
 #   3. Claves antiguas de authorized_keys (se pregunta una a una)
 #   4. Ficheros del sistema anterior (claves privadas, logs)
-#   5. Puerto 22: deshabilita las reglas de entrada (Arc entra por 127.0.0.1)
-#   6. Comprueba que Terminus sigue bien
-# OpenSSH, el agente Arc y la clave Terminus NO se tocan.
+#   5. Comprueba que Terminus sigue bien
+# OpenSSH, el agente Arc, la clave Terminus y el firewall NO se tocan.
+# El puerto 22 se cierra a mano.
 # ---------------------------------------------------------------
 
 # Lista de problemas que impiden dar Terminus por bueno (vacia = todo bien).
@@ -1166,22 +1166,12 @@ Function Get-CuerpoClave {
     return $null
 }
 
-# Reglas de entrada HABILITADAS que permiten llegar al puerto 22.
-Function Get-ReglasPuerto22 {
-    $nombres = @("OpenSSH-Server-In-TCP") + @($Terminus.Legado.ReglaFirewall | Where-Object { $_ })
-    foreach ($r in Get-NetFirewallRule -Direction Inbound -Enabled True -Action Allow -ErrorAction SilentlyContinue) {
-        if ($nombres -contains $r.Name -or $r.DisplayName -like "OpenSSH*") { $r; continue }
-        $f = $r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue
-        if ($f.Protocol -eq "TCP" -and @($f.LocalPort) -contains "22") { $r }
-    }
-}
-
 Function Modo-Limpiar {
     EscribeLog "TERMINUS - LIMPIAR SISTEMA ANTIGUO (Terminus se conserva)" Cyan
     Completar-Datos @("UsuarioLocal")
 
     # --- 1. Terminus tiene que funcionar antes de quitar nada ----
-    Titulo "1/6 Comprobar Terminus"
+    Titulo "1/5 Comprobar Terminus"
     $problemas = @(Test-TerminusSano)
     if ($problemas) {
         foreach ($x in $problemas) { EscribeLog "  - $x" Red }
@@ -1194,7 +1184,7 @@ Function Modo-Limpiar {
     if ((Read-Host "Escribe LIMPIAR para continuar") -cne "LIMPIAR") { EscribeLog "Cancelado. No se ha tocado nada." Yellow; return }
 
     # --- 2. Copia de seguridad ----------------------------------
-    Titulo "2/6 Copia de seguridad"
+    Titulo "2/5 Copia de seguridad"
     $backup = "$env:SystemDrive\TerminusBackup_$(Get-Date -Format yyyyMMdd_HHmmss)"
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     Proteger-Carpeta $backup        # contendra claves privadas del sistema anterior
@@ -1207,7 +1197,7 @@ Function Modo-Limpiar {
     EscribeLog "  Copia en $backup" Green
 
     # --- 3. Claves autorizadas antiguas --------------------------
-    Titulo "3/6 Claves antiguas"
+    Titulo "3/5 Claves antiguas"
     # Claves publicas que acompanan a los ficheros del sistema anterior: se marcan.
     $conocidas = @($restos | Where-Object { -not $_.PSIsContainer -and $_.Name -like "*.pub" } |
                    ForEach-Object { Get-Content $_.FullName } | ForEach-Object { Get-CuerpoClave $_ } | Where-Object { $_ })
@@ -1244,35 +1234,21 @@ Function Modo-Limpiar {
     EscribeLog "  Claves quitadas: $n. Conservadas sin tocar: $(@($decision.Values | Where-Object { -not $_ }).Count) ajena(s) + Terminus." Green
 
     # --- 4. Ficheros del sistema anterior ------------------------
-    Titulo "4/6 Ficheros del sistema anterior"
+    Titulo "4/5 Ficheros del sistema anterior"
     if (-not $restos) { EscribeLog "  No hay." DarkGray }
     foreach ($r in $restos) {
         try   { Remove-Item $r.FullName -Recurse -Force -ErrorAction Stop; EscribeLog "  Eliminado: $($r.FullName)" Green }
         catch { EscribeLog "  AVISO: no se pudo eliminar $($r.FullName): $($_.Exception.Message)" Yellow }
     }
 
-    # --- 5. Puerto 22 --------------------------------------------
-    Titulo "5/6 Puerto 22 de entrada"
-    $reglas = @(Get-ReglasPuerto22 | Sort-Object Name -Unique)
-    if (-not $reglas) { EscribeLog "  No hay reglas de entrada habilitadas para el 22." DarkGray }
-    foreach ($r in $reglas) {
-        if (Pregunta "  Deshabilitar la regla '$($r.DisplayName)'?") {
-            Disable-NetFirewallRule -Name $r.Name
-            "Enable-NetFirewallRule -Name '$($r.Name -replace "'", "''")'" | Out-File -Append "$backup\reabrir_firewall.ps1" -Encoding UTF8
-            EscribeLog "  Regla deshabilitada: $($r.DisplayName)" Green
-        } else { EscribeLog "  Regla sin tocar: $($r.DisplayName)" Yellow }
-    }
-    $apagados = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | Where-Object { "$($_.Enabled)" -eq "False" })
-    if ($apagados) { EscribeLog "  AVISO: el Firewall de Windows esta desactivado en: $(($apagados.Name) -join ', '). El 22 puede seguir abierto." Yellow }
-    EscribeLog "  Recuerda: si el router o firewall del cliente redirige el 22 a este servidor, hay que quitar esa redireccion alli." Yellow
-
-    # --- 6. Comprobacion final -----------------------------------
-    Titulo "6/6 Comprobar Terminus otra vez"
+    # --- 5. Comprobacion final -----------------------------------
+    Titulo "5/5 Comprobar Terminus otra vez"
     $problemas = @(Test-TerminusSano)
     if ($problemas) {
         foreach ($x in $problemas) { EscribeLog "  - $x" Red }
         throw "Algo no esta bien despues de limpiar. Probar [R]. La copia esta en $backup"
     }
+    EscribeLog "  El firewall no se ha tocado: el puerto 22 se cierra a mano." Yellow
     EscribeLog "  Terminus sigue correcto. Conectate una vez desde tu PC para confirmarlo." Green
     EscribeLog ""
     EscribeLog "  Copia en $backup (contiene claves privadas antiguas: borrarla cuando este todo comprobado)." Yellow
