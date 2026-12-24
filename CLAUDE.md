@@ -11,8 +11,8 @@ Instal·lador PowerShell per donar accés de suport remot a un servidor Windows 
 - La clau pública només val en local (`from="127.0.0.1,::1"`) i només permet redirigir a l'RDP local (`permitopen`).
 - El secret del SP s'esborra en acabar (bé o malament), també de l'historial de PowerShell.
 
-## Estat (17-12-2026)
-Estable; sense pendents anotats. Idioma de docs i missatges: castellà. Detalls a `README.md`.
+## Estat (24-12-2026)
+Estable. Últim canvi: el missatge final d'instal·lació remet a `Anadir-Cliente.ps1`. Idioma de docs i missatges: castellà. Detalls a `README.md`.
 
 ## Normes de treball (Àlex)
 - Català, concís, sense farciment. Si fa una pregunta o un dubte, només respon: no toquis res fins que ho digui.
