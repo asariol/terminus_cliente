@@ -977,11 +977,11 @@ Function Modo-Instalar {
     EscribeLog ""
     EscribeLog "  Pendiente (operador, en su PC): C:\Terminus\operador\Habilitar-Acceso.ps1" Yellow
     EscribeLog ""
-    EscribeLog "  Conexion en mRemoteNG (operadores):" Cyan
-    EscribeLog "    Host 127.0.0.1 | Puerto: el de este cliente (uno distinto por cliente)" Cyan
-    EscribeLog "    Campo de usuario: $($arc.Nombre)" Cyan
-    EscribeLog "    Herramienta antes: Terminus-Abrir | despues: Terminus-Cerrar" Cyan
-    EscribeLog "    Usuario/contrasena RDP: los del servidor" Cyan
+    EscribeLog "  Alta en mRemoteNG (operadores): ejecutar en su PC" Cyan
+    EscribeLog "    C:\Terminus\operador\Anadir-Cliente.ps1 -Maquina $($arc.Nombre)" Cyan
+    EscribeLog "    Pide el nombre de la conexion y el usuario/contrasena RDP del servidor;" Cyan
+    EscribeLog "    el puerto se asigna solo y el cliente aparece en la carpeta TERMINUS de todos." Cyan
+    EscribeLog "    (Guardar tambien la contrasena en Odoo, como respaldo.)" Cyan
     EscribeLog "  Log: $LogFile" DarkGray
 
     if (-not $SinMonitor) {
@@ -1340,7 +1340,7 @@ try {
     $script:Fallo = $true
 } finally {
     # El secreto no se queda en disco aunque la instalacion falle a medias
-    # (para reintentar, volver a pegar la configuracion de Bitwarden).
+    # (para reintentar, volver a pegar la linea de instalacion).
     if ($Modo -in "Instalar", "Quitar", "Limpiar", "Salir" -and $Terminus.SpSecret) { Borrar-Secreto $Terminus.SpSecret }
 }
 if ($script:Fallo) { exit 1 }
